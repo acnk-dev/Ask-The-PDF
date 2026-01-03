@@ -12,7 +12,7 @@ PICTURE_TEXT = re.compile(
 # "exam-" + "ple". Remove it and the space after it, joining the word again.
 SOFT_HYPHEN = re.compile(r"\u00ad\s+")
 SUPERSCRIPT = re.compile(r"<sup>.*?</sup>")  # author and footnote markers: Gao<sup>a</sup>
-UNDERLINE = re.compile(r"</?u>")  # <u>Medical</u>
+STYLE_TAGS = re.compile(r"</?(u|mark)>")  # <u>underlined</u>, <mark>highlighted</mark>
 LINE_BREAK = re.compile(r"<br\s*/?>")  # line breaks inside table cells
 BOLD = re.compile(r"\*\*(.+?)\*\*")  # **text** -> text
 ITALIC = re.compile(r"(?<!\w)_(.+?)_(?!\w)")  # _text_ -> text, leaves snake_case alone
@@ -32,7 +32,7 @@ def strip_markup(text: str) -> str:
     text = PICTURE_TEXT.sub("", text)
     text = SOFT_HYPHEN.sub("", text)
     text = SUPERSCRIPT.sub("", text)
-    text = UNDERLINE.sub("", text)
+    text = STYLE_TAGS.sub("", text)
     text = LINE_BREAK.sub(" ", text)
     text = BOLD.sub(r"\1", text)
     text = ITALIC.sub(r"\1", text)

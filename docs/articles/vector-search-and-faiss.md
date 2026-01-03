@@ -1,6 +1,6 @@
 # Vector Search, Cosine Similarity and FAISS
 
-**Date:** 11 December 2026
+**Date:** 30 December 2025
 **Context:** Written just before starting the ingestion pipeline for AskThePDF, after asking how my old DocuChat found chunks, and what FAISS is.
 
 ---

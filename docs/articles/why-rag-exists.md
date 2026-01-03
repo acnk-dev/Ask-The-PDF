@@ -1,6 +1,6 @@
 # Why RAG Exists: Questioning It Until It Made Sense
 
-**Date:** 11 December 2026
+**Date:** 30 December 2025
 **Context:** Written while building the PDF parser for AskThePDF, right after spending a whole day making it work on any PDF layout.
 
 ---
