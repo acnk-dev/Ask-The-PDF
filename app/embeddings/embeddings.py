@@ -7,7 +7,9 @@ Every vector has 1024 numbers, normalised to length 1.
 
 from sentence_transformers import SentenceTransformer
 
+from app.chunking.models import Chunk
 from app.config import settings
+from app.embeddings.token_limit import fit_to_token_limit
 
 # BGE recommends this in front of questions, not passages, when searching.
 QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
@@ -22,6 +24,18 @@ def load_model() -> None:
     global model
     # device=None lets sentence-transformers pick: the GPU if there is one, else the CPU.
     model = SentenceTransformer(settings.embedding_model, device=settings.embedding_device)
+
+
+def embed_chunks(chunks: list[Chunk]) -> tuple[list[Chunk], list[list[float]]]:
+    """Embed chunks, first splitting any that are longer than the model can read.
+
+    Returns the chunks that were actually embedded (some may have been split,
+    and all are numbered again) and one vector for each.
+    """
+    model = loaded_model()
+    fitted = fit_to_token_limit(chunks, model.tokenizer, model.max_seq_length)
+    vectors = embed_passages([chunk.text_for_embedding for chunk in fitted])
+    return fitted, vectors
 
 
 def embed_passages(texts: list[str]) -> list[list[float]]:
