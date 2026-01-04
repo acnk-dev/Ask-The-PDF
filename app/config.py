@@ -7,5 +7,7 @@ class Settings(BaseSettings):
     database_url: str
     chunk_max_chars: int = 1000
     chunk_overlap_sentences: int = 1
+    embedding_model: str = "BAAI/bge-large-en-v1.5"
+    embedding_device: str | None = None  # None: GPU if available, else CPU; or "cpu" / "cuda"
 
 settings = Settings()
