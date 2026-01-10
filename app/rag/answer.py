@@ -2,7 +2,7 @@
 
 import re
 
-from groq import Groq
+from groq import APIError, Groq
 
 from app.config import settings
 from app.rag.search import SearchResult
@@ -28,6 +28,21 @@ TEMPERATURE = 0.2
 client = Groq(api_key=settings.groq_api_key)
 
 
+class EmptyAnswerError(Exception):
+    """The LLM replied, but with no text (for example, it ran out of tokens while reasoning)."""
+
+
+def check_llm() -> dict:
+    """For /health: can we reach Groq, and does it offer the model? Uses no tokens."""
+    try:
+        models = client.with_options(timeout=3, max_retries=0).models.list()
+    except APIError as error:
+        return {"status": "down", "error": type(error).__name__}
+    if settings.groq_model not in [model.id for model in models.data]:
+        return {"status": "down", "error": "model not offered by Groq"}
+    return {"status": "up", "model": settings.groq_model}
+
+
 def generate_answer(question: str, results: list[SearchResult]) -> str:
     response = client.chat.completions.create(
         model=settings.groq_model,
@@ -37,7 +52,10 @@ def generate_answer(question: str, results: list[SearchResult]) -> str:
         ],
         temperature=TEMPERATURE,
     )
-    answer = response.choices[0].message.content.strip()
+    content = response.choices[0].message.content
+    if not content or not content.strip():
+        raise EmptyAnswerError("The LLM returned an empty answer")
+    answer = content.strip()
     return NATIVE_CITATION.sub(r"[\1]", answer)
 
 

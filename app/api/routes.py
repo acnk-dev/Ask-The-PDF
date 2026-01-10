@@ -2,6 +2,7 @@
 
 from uuid import UUID
 
+import groq
 import psycopg
 from fastapi import APIRouter, Depends, UploadFile
 from fastapi.encoders import jsonable_encoder
@@ -9,7 +10,9 @@ from pydantic import BaseModel, Field
 
 from app import db, rag_pipeline
 from app.config import settings
+from app.embeddings import embeddings
 from app.helpers.responses import api_response
+from app.rag.answer import EmptyAnswerError, check_llm
 
 router = APIRouter()
 
@@ -29,7 +32,11 @@ def ping():
 @router.get("/health")
 def health():
     """Readiness: every service the app depends on is reachable."""
-    checks = {"database": db.check_database()}
+    checks = {
+        "database": db.check_database(),
+        "embedding_model": embeddings.check_model(),
+        "llm": check_llm(),
+    }
     healthy = all(check["status"] == "up" for check in checks.values())
 
     if healthy:
@@ -76,4 +83,8 @@ def ask(document_id: UUID, request: AskRequest, conn: psycopg.Connection = Depen
         result = rag_pipeline.ask_question(conn, str(document_id), request.question)
     except rag_pipeline.DocumentNotFoundError:
         return api_response(404, "Document not found")
+    except groq.RateLimitError:
+        return api_response(429, "The LLM's rate limit was reached, try again in a minute")
+    except (groq.APIError, EmptyAnswerError):
+        return api_response(502, "The LLM could not answer right now")
     return api_response(200, "Answered", result)

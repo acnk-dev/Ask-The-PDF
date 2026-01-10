@@ -1,7 +1,7 @@
 """Turn text into vectors with BGE-large, using sentence-transformers.
 
-Call load_model() once before embedding (scripts/run_ingest.py does). The API
-does not load it yet, because no endpoint embeds anything.
+Call load_model() once before embedding: the API does at startup (see main.py),
+and each script that embeds does it itself.
 Every vector has 1024 numbers, normalised to length 1.
 """
 
@@ -48,6 +48,11 @@ def embed_query(question: str) -> list[float]:
     """The vector for a question, with BGE's search instruction in front."""
     vector = loaded_model().encode(QUERY_INSTRUCTION + question, normalize_embeddings=True)
     return vector.tolist()
+
+
+def check_model() -> dict:
+    """For /health: is the model loaded?"""
+    return {"status": "up" if model is not None else "down", "model": settings.embedding_model}
 
 
 def loaded_model() -> SentenceTransformer:

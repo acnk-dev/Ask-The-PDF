@@ -24,6 +24,10 @@ pool = ConnectionPool(
     timeout=5,
     open=False,
     check=ConnectionPool.check_connection,
+    # Autocommit: every statement is saved the moment it runs, and conn.transaction()
+    # saves its whole block when the block ends. Without it, the commit waited for
+    # get_conn to finish, which FastAPI runs after the response has been sent.
+    kwargs={"autocommit": True},
 )
 
 

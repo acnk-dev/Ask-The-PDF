@@ -10,6 +10,7 @@ from pathlib import Path
 
 import psycopg
 import pymupdf
+from psycopg.errors import UniqueViolation
 
 from app import db
 from app.chunking.chunker import make_chunks
@@ -47,13 +48,25 @@ def ingest_pdf(conn: psycopg.Connection, filename: str, content: bytes) -> tuple
 
     path = upload_path(sha256)
     path.write_bytes(content)
+    try:
+        document, seconds = parse_and_store(conn, filename, sha256, path)
+    except UniqueViolation:
+        # The same file was uploaded twice at once, and the other request stored it first.
+        return db.find_document_by_hash(conn, sha256), False, {}
+    except Exception:
+        path.unlink(missing_ok=True)  # no saved file without a stored document
+        raise
+    return document, True, seconds
+
+
+def parse_and_store(conn: psycopg.Connection, filename: str, sha256: str, path: Path) -> tuple[dict, dict]:
+    """Parse, chunk, embed and store a saved PDF: the document, and seconds per step."""
     seconds = {}
 
     started = time.perf_counter()
     try:
         pages, report = read_pdf(str(path))
     except pymupdf.FileDataError as error:
-        path.unlink()
         raise UnreadablePdfError("The PDF could not be opened") from error
     seconds["parse"] = seconds_since(started)
 
@@ -61,7 +74,6 @@ def ingest_pdf(conn: psycopg.Connection, filename: str, content: bytes) -> tuple
     chunks = make_chunks(pages, settings.chunk_max_chars, settings.chunk_overlap_sentences)
     seconds["chunk"] = seconds_since(started)
     if not chunks:
-        path.unlink()
         raise NoTextError("No text found in the PDF: scanned or image-only PDFs are not supported")
 
     started = time.perf_counter()
@@ -72,7 +84,7 @@ def ingest_pdf(conn: psycopg.Connection, filename: str, content: bytes) -> tuple
     document = db.insert_document(conn, filename, sha256, report, chunks, vectors)
     seconds["store"] = seconds_since(started)
 
-    return document, True, seconds
+    return document, seconds
 
 
 def ask_question(conn: psycopg.Connection, document_id: str, question: str) -> dict:

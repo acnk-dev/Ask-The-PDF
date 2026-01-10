@@ -20,7 +20,7 @@ flowchart TD
     F --> G[("Postgres: embedding column for meaning, search column for keywords")]
 ```
 
-For now, `scripts/run_ingest.py` runs these steps. It's a test script; the app's own pipeline file comes after the question-answering phase.
+`scripts/run_ingest.py`, a test script, runs these steps from the terminal. The app runs the same steps in `app/rag_pipeline.py`.
 
 ---
 
@@ -51,27 +51,27 @@ No single number means anything. Meaning only shows when you compare two whole v
 The model is loaded once and kept in a module-level variable, the same pattern as the connection pool: a singleton, like a Spring bean created at startup.
 
 ```python
-# embeddings.py, lines 18–25
-18  model: SentenceTransformer | None = None
-19  
+# embeddings.py, lines 19–26
+19  model: SentenceTransformer | None = None
 20  
-21  def load_model() -> None:
-22      """Load the model; the first time, this downloads it (about 1.3 GB)."""
-23      global model
-24      # device=None lets sentence-transformers pick: the GPU if there is one, else the CPU.
-25      model = SentenceTransformer(settings.embedding_model, device=settings.embedding_device)
+21  
+22  def load_model() -> None:
+23      """Load the model; the first time, this downloads it (about 1.3 GB)."""
+24      global model
+25      # device=None lets sentence-transformers pick: the GPU if there is one, else the CPU.
+26      model = SentenceTransformer(settings.embedding_model, device=settings.embedding_device)
 ```
 
-- **Line 18:** empty until loaded.
-- **Line 23:** `global` lets the function assign the module-level variable instead of creating a local one.
-- **Line 25:** the first time, this downloads the model (1.34 GB) to `~/.cache/huggingface/hub/`, which survives reboots. After that it loads from disk in seconds.
+- **Line 19:** empty until loaded.
+- **Line 24:** `global` lets the function assign the module-level variable instead of creating a local one.
+- **Line 26:** the first time, this downloads the model (1.34 GB) to `~/.cache/huggingface/hub/`, which survives reboots. After that it loads from disk in seconds.
 
 ```python
-# embeddings.py, lines 52–55
-52  def loaded_model() -> SentenceTransformer:
-53      if model is None:
-54          raise RuntimeError("Embedding model not loaded: call load_model() at startup")
-55      return model
+# embeddings.py, lines 58–61
+58  def loaded_model() -> SentenceTransformer:
+59      if model is None:
+60          raise RuntimeError("Embedding model not loaded: call load_model() at startup")
+61      return model
 ```
 
 Every function that needs the model goes through `loaded_model()`, so forgetting to load it gives a clear error instead of `'NoneType' object has no attribute 'encode'`.
@@ -79,28 +79,34 @@ Every function that needs the model goes through `loaded_model()`, so forgetting
 ### Passages and questions
 
 ```python
-# embeddings.py, lines 40–49
-40  def embed_passages(texts: list[str]) -> list[list[float]]:
-41      """One vector per text, for storing chunks."""
-42      vectors = loaded_model().encode(texts, batch_size=BATCH_SIZE, normalize_embeddings=True)
-43      return vectors.tolist()
-44  
+# embeddings.py, lines 41–50
+41  def embed_passages(texts: list[str]) -> list[list[float]]:
+42      """One vector per text, for storing chunks."""
+43      vectors = loaded_model().encode(texts, batch_size=BATCH_SIZE, normalize_embeddings=True)
+44      return vectors.tolist()
 45  
-46  def embed_query(question: str) -> list[float]:
-47      """The vector for a question, with BGE's search instruction in front."""
-48      vector = loaded_model().encode(QUERY_INSTRUCTION + question, normalize_embeddings=True)
-49      return vector.tolist()
+46  
+47  def embed_query(question: str) -> list[float]:
+48      """The vector for a question, with BGE's search instruction in front."""
+49      vector = loaded_model().encode(QUERY_INSTRUCTION + question, normalize_embeddings=True)
+50      return vector.tolist()
 ```
 
-- **Line 42:** `encode` takes a list of texts and returns all their vectors, processing 16 at a time (`BATCH_SIZE`, line 16). `normalize_embeddings=True` makes each vector length 1.
-- **Line 43:** `encode` returns a NumPy array; `.tolist()` turns it into plain Python lists for the database.
-- **Line 48:** a question gets BGE's instruction in front of it (line 14): `"Represent this sentence for searching relevant passages: What is HyDE?"`. Passages are embedded as they are.
+- **Line 43:** `encode` takes a list of texts and returns all their vectors, processing 16 at a time (`BATCH_SIZE`, line 17). `normalize_embeddings=True` makes each vector length 1.
+- **Line 44:** `encode` returns a NumPy array; `.tolist()` turns it into plain Python lists for the database.
+- **Line 49:** a question gets BGE's instruction in front of it (line 15): `"Represent this sentence for searching relevant passages: What is HyDE?"`. Passages are embedded as they are.
 
 What gets embedded for a chunk is `chunk.text_for_embedding`: the section path, a blank line, then the text (see `chunking-pipeline.md`, Step 6).
 
 ### Checking it works
 
-`scripts/run_embeddings.py` embeds one question and three passages and compares them. The HyDE passage should score clearly highest for "What is HyDE?". In the database, a chunk's own vector can act as the "question":
+`scripts/run_search.py` embeds a question and shows the chunks found for a stored document, with each one's rank in the vector and keyword searches:
+
+```bash
+python -m scripts.run_search "What is HyDE?"
+```
+
+In the database, a chunk's own vector can also act as the "question":
 
 ```sql
 WITH target AS (
@@ -124,55 +130,55 @@ LIMIT 6;
 ### Two tables
 
 ```python
-# db.py, lines 56–88
-56  SCHEMA = """
-57  CREATE EXTENSION IF NOT EXISTS vector;
-58  
-59  CREATE TABLE IF NOT EXISTS documents (
-60      id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-61      filename     TEXT NOT NULL,
-62      sha256       TEXT NOT NULL UNIQUE,          -- the same file is stored once
-63      page_count   INTEGER NOT NULL,              -- pages in the PDF
-64      chunk_count  INTEGER NOT NULL,
-65      parse_report JSONB NOT NULL,                -- what the PDF pipeline fixed or skipped
-66      created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
-67  );
-68  
-69  CREATE TABLE IF NOT EXISTS chunks (
-70      id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-71      document_id  UUID NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
-72      chunk_index  INTEGER NOT NULL,              -- position in the document, from 0
-73      page_number  INTEGER NOT NULL,
-74      section      TEXT NOT NULL DEFAULT '',      -- e.g. 'III. RETRIEVAL > D. Embedding'
-75      content      TEXT NOT NULL,
-76      embedding    VECTOR(1024) NOT NULL,         -- BGE-large, from section + content
-77      -- Keyword search: Postgres fills this in on every insert.
-78      search       TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', section || ' ' || content)) STORED,
-79  
-80      UNIQUE (document_id, chunk_index)           -- also serves as the index for "chunks of a document"
-81  );
-82  
-83  -- An inverted index for keyword search: word -> rows that contain it.
-84  CREATE INDEX IF NOT EXISTS chunks_search_idx ON chunks USING GIN (search);
-85  
-86  -- No vector index on purpose: exact search over a few thousand chunks takes
-87  -- milliseconds and is always correct. See docs/dev-docs/chunking-decisions.md.
-88  """
+# db.py, lines 60–92
+60  SCHEMA = """
+61  CREATE EXTENSION IF NOT EXISTS vector;
+62  
+63  CREATE TABLE IF NOT EXISTS documents (
+64      id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+65      filename     TEXT NOT NULL,
+66      sha256       TEXT NOT NULL UNIQUE,          -- the same file is stored once
+67      page_count   INTEGER NOT NULL,              -- pages in the PDF
+68      chunk_count  INTEGER NOT NULL,
+69      parse_report JSONB NOT NULL,                -- what the PDF pipeline fixed or skipped
+70      created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+71  );
+72  
+73  CREATE TABLE IF NOT EXISTS chunks (
+74      id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+75      document_id  UUID NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+76      chunk_index  INTEGER NOT NULL,              -- position in the document, from 0
+77      page_number  INTEGER NOT NULL,
+78      section      TEXT NOT NULL DEFAULT '',      -- e.g. 'III. RETRIEVAL > D. Embedding'
+79      content      TEXT NOT NULL,
+80      embedding    VECTOR(1024) NOT NULL,         -- BGE-large, from section + content
+81      -- Keyword search: Postgres fills this in on every insert.
+82      search       TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', section || ' ' || content)) STORED,
+83  
+84      UNIQUE (document_id, chunk_index)           -- also serves as the index for "chunks of a document"
+85  );
+86  
+87  -- An inverted index for keyword search: word -> rows that contain it.
+88  CREATE INDEX IF NOT EXISTS chunks_search_idx ON chunks USING GIN (search);
+89  
+90  -- No vector index on purpose: exact search over a few thousand chunks takes
+91  -- milliseconds and is always correct. See docs/dev-docs/chunking-decisions.md.
+92  """
 ```
 
-- **`documents`** (lines 59–67): one row per PDF. `sha256` is `UNIQUE`, so the same file can't be stored twice. `parse_report` keeps what the PDF pipeline fixed or skipped, as JSON.
-- **`chunks`** (lines 69–81): one row per chunk, linked to its document. `ON DELETE CASCADE` (line 71) means deleting a document deletes its chunks.
-- **`embedding VECTOR(1024)`** (line 76): pgvector's column type.
-- **`search`** (line 78): a **generated column**. Postgres computes it from section + content on every insert, turning the text into normalised words for keyword search. Our code never writes it.
-- **`UNIQUE (document_id, chunk_index)`** (line 80): no duplicate positions, and it doubles as the index for "all chunks of this document".
-- **GIN index** (line 84): an inverted index for keyword search, word → rows.
-- **No vector index** (lines 86–87): exact search over a few thousand vectors takes milliseconds and is always correct. The old DocuChat built an IVFFlat index on an empty table, which gives poor results.
+- **`documents`** (lines 63–71): one row per PDF. `sha256` is `UNIQUE`, so the same file can't be stored twice. `parse_report` keeps what the PDF pipeline fixed or skipped, as JSON.
+- **`chunks`** (lines 73–85): one row per chunk, linked to its document. `ON DELETE CASCADE` (line 75) means deleting a document deletes its chunks.
+- **`embedding VECTOR(1024)`** (line 80): pgvector's column type.
+- **`search`** (line 82): a **generated column**. Postgres computes it from section + content on every insert, turning the text into normalised words for keyword search. Our code never writes it.
+- **`UNIQUE (document_id, chunk_index)`** (line 84): no duplicate positions, and it doubles as the index for "all chunks of this document".
+- **GIN index** (line 88): an inverted index for keyword search, word → rows.
+- **No vector index** (lines 90–91): exact search over a few thousand vectors takes milliseconds and is always correct. The old DocuChat built an IVFFlat index on an empty table, which gives poor results.
 
 ```python
-# db.py, lines 91–93
-91  def create_tables(conn: psycopg.Connection) -> None:
-92      """Create the tables if they don't exist yet; does nothing if they do."""
-93      conn.execute(SCHEMA)
+# db.py, lines 95–97
+95  def create_tables(conn: psycopg.Connection) -> None:
+96      """Create the tables if they don't exist yet; does nothing if they do."""
+97      conn.execute(SCHEMA)
 ```
 
 `IF NOT EXISTS` everywhere means this is safe to run every time. It runs at app startup (`main.py`) and at the start of `run_ingest.py`, so there's nothing to run by hand.
@@ -182,88 +188,92 @@ LIMIT 6;
 ### Storing a document
 
 ```python
-# db.py, lines 108–149
-108  def insert_document(
-109      conn: psycopg.Connection,
-110      filename: str,
-111      sha256: str,
-112      report: ParseReport,
-113      chunks: list[Chunk],
-114      vectors: list[list[float]],
-115  ) -> dict:
-116      """Save a document with all its chunks, all or nothing."""
-117      with conn.transaction():  # if any insert fails, none of them are kept
-118          with conn.cursor(row_factory=dict_row) as cur:
-119              cur.execute(
-120                  f"""
-121                  INSERT INTO documents (filename, sha256, page_count, chunk_count, parse_report)
-122                  VALUES (%s, %s, %s, %s, %s)
-123                  RETURNING {DOCUMENT_COLUMNS}
-124                  """,
-125                  (filename, sha256, report.total_pages, len(chunks), Jsonb(asdict(report))),
-126              )
-127              document = cur.fetchone()
-128  
-129              rows = []
-130              for chunk, vector in zip(chunks, vectors):
-131                  rows.append(
-132                      (
-133                          document["id"],
-134                          chunk.index,
-135                          chunk.page_number,
-136                          chunk.section,
-137                          chunk.text,
-138                          to_vector_literal(vector),
-139                      )
-140                  )
-141              # One statement, many rows: psycopg sends them together, not one round trip each.
-142              cur.executemany(
-143                  """
-144                  INSERT INTO chunks (document_id, chunk_index, page_number, section, content, embedding)
-145                  VALUES (%s, %s, %s, %s, %s, %s::vector)
-146                  """,
-147                  rows,
-148              )
-149      return document
+# db.py, lines 112–153
+112  def insert_document(
+113      conn: psycopg.Connection,
+114      filename: str,
+115      sha256: str,
+116      report: ParseReport,
+117      chunks: list[Chunk],
+118      vectors: list[list[float]],
+119  ) -> dict:
+120      """Save a document with all its chunks, all or nothing."""
+121      with conn.transaction():  # if any insert fails, none of them are kept
+122          with conn.cursor(row_factory=dict_row) as cur:
+123              cur.execute(
+124                  f"""
+125                  INSERT INTO documents (filename, sha256, page_count, chunk_count, parse_report)
+126                  VALUES (%s, %s, %s, %s, %s)
+127                  RETURNING {DOCUMENT_COLUMNS}
+128                  """,
+129                  (filename, sha256, report.total_pages, len(chunks), Jsonb(asdict(report))),
+130              )
+131              document = cur.fetchone()
+132  
+133              rows = []
+134              for chunk, vector in zip(chunks, vectors):
+135                  rows.append(
+136                      (
+137                          document["id"],
+138                          chunk.index,
+139                          chunk.page_number,
+140                          chunk.section,
+141                          chunk.text,
+142                          to_vector_literal(vector),
+143                      )
+144                  )
+145              # One statement, many rows: psycopg sends them together, not one round trip each.
+146              cur.executemany(
+147                  """
+148                  INSERT INTO chunks (document_id, chunk_index, page_number, section, content, embedding)
+149                  VALUES (%s, %s, %s, %s, %s, %s::vector)
+150                  """,
+151                  rows,
+152              )
+153      return document
 ```
 
-- **Line 117:** `conn.transaction()`, like `@Transactional`: if any insert fails, none are kept. You never get a document with half its chunks.
-- **Lines 119–127:** insert the document. `RETURNING` hands back the new row, including the `id` Postgres generated, which the chunks need. `Jsonb(asdict(report))` turns the report dataclass into a dict and sends it as JSONB.
-- **Lines 129–140:** one tuple per chunk. `zip(chunks, vectors)` pairs chunk 0 with vector 0, and so on.
-- **Lines 142–148:** `executemany`, like JDBC's batch insert: one statement for every row, sent together. The 821-chunk annual report is stored in under a second.
+- **Line 121:** `conn.transaction()`, like `@Transactional`: if any insert fails, none are kept. You never get a document with half its chunks.
+- **Lines 123–131:** insert the document. `RETURNING` hands back the new row, including the `id` Postgres generated, which the chunks need. `Jsonb(asdict(report))` turns the report dataclass into a dict and sends it as JSONB.
+- **Lines 133–144:** one tuple per chunk. `zip(chunks, vectors)` pairs chunk 0 with vector 0, and so on.
+- **Lines 146–152:** `executemany`, like JDBC's batch insert: one statement for every row, sent together. The 821-chunk annual report is stored in under a second.
 
 `%s` placeholders are like `?` in a `PreparedStatement`: values are sent separately from the SQL, so text from a PDF can never run as SQL.
 
 ```python
-# db.py, lines 159–161
-159  def to_vector_literal(vector: list[float]) -> str:
-160      """pgvector's text format, '[0.1,0.2,...]', so no extra driver package is needed."""
-161      return "[" + ",".join(str(value) for value in vector) + "]"
+# db.py, lines 228–230
+228  def to_vector_literal(vector: list[float]) -> str:
+229      """pgvector's text format, '[0.1,0.2,...]', so no extra driver package is needed."""
+230      return "[" + ",".join(str(value) for value in vector) + "]"
 ```
 
-The driver doesn't know pgvector's type, so the vector is sent as text in pgvector's format and cast with `%s::vector` (line 145).
+The driver doesn't know pgvector's type, so the vector is sent as text in pgvector's format and cast with `%s::vector` (line 149).
 
 ### Finding and deleting
 
 ```python
-# db.py, lines 102–105
-102  def find_document_by_hash(conn: psycopg.Connection, sha256: str) -> dict | None:
-103      with conn.cursor(row_factory=dict_row) as cur:
-104          cur.execute(f"SELECT {DOCUMENT_COLUMNS} FROM documents WHERE sha256 = %s", (sha256,))
-105          return cur.fetchone()
+# db.py, lines 106–109
+106  def find_document_by_hash(conn: psycopg.Connection, sha256: str) -> dict | None:
+107      with conn.cursor(row_factory=dict_row) as cur:
+108          cur.execute(f"SELECT {DOCUMENT_COLUMNS} FROM documents WHERE sha256 = %s", (sha256,))
+109          return cur.fetchone()
 ```
 
 ```python
-# db.py, lines 152–156
-152  def delete_document(conn: psycopg.Connection, document_id: str) -> bool:
-153      """Delete a document; its chunks go with it (ON DELETE CASCADE). False if not found."""
-154      with conn.cursor() as cur:
-155          cur.execute("DELETE FROM documents WHERE id = %s", (document_id,))
-156          return cur.rowcount > 0
+# db.py, lines 168–176
+168  def delete_document(conn: psycopg.Connection, document_id: str) -> str | None:
+169      """Delete a document; its chunks go with it (ON DELETE CASCADE).
+170  
+171      Returns the deleted file's hash (its upload is named after it), or None if not found.
+172      """
+173      with conn.cursor() as cur:
+174          cur.execute("DELETE FROM documents WHERE id = %s RETURNING sha256", (document_id,))
+175          row = cur.fetchone()
+176      return row[0] if row else None
 ```
 
 - `row_factory=dict_row` returns rows as dicts (`row["id"]`) instead of tuples.
-- `rowcount` is how many rows were deleted: 1 or 0.
+- `RETURNING sha256` hands back the deleted row's hash, so the caller can remove the saved upload. No row means there was no such document.
 
 ---
 
@@ -376,22 +386,22 @@ One detail matters: a split chunk becomes **separate stored chunks**, each with 
 `embeddings.py`, `embed_chunks`:
 
 ```python
-# embeddings.py, lines 28–37
-28  def embed_chunks(chunks: list[Chunk]) -> tuple[list[Chunk], list[list[float]]]:
-29      """Embed chunks, first splitting any that are longer than the model can read.
-30  
-31      Returns the chunks that were actually embedded (some may have been split,
-32      and all are numbered again) and one vector for each.
-33      """
-34      model = loaded_model()
-35      fitted = fit_to_token_limit(chunks, model.tokenizer, model.max_seq_length)
-36      vectors = embed_passages([chunk.text_for_embedding for chunk in fitted])
-37      return fitted, vectors
+# embeddings.py, lines 29–38
+29  def embed_chunks(chunks: list[Chunk]) -> tuple[list[Chunk], list[list[float]]]:
+30      """Embed chunks, first splitting any that are longer than the model can read.
+31  
+32      Returns the chunks that were actually embedded (some may have been split,
+33      and all are numbered again) and one vector for each.
+34      """
+35      model = loaded_model()
+36      fitted = fit_to_token_limit(chunks, model.tokenizer, model.max_seq_length)
+37      vectors = embed_passages([chunk.text_for_embedding for chunk in fitted])
+38      return fitted, vectors
 ```
 
-- **Line 35:** fit the chunks to the model's own limit, measured with its own tokenizer.
-- **Line 36:** embed what came out.
-- **Line 37:** return both, because the caller has to store the chunks that were actually embedded.
+- **Line 36:** fit the chunks to the model's own limit, measured with its own tokenizer.
+- **Line 37:** embed what came out.
+- **Line 38:** return both, because the caller has to store the chunks that were actually embedded.
 
 `token_limit.py`:
 
