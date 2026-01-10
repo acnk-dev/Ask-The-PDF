@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from psycopg_pool import PoolTimeout
 
 from app import db
+from app.embeddings import embeddings
 from app.api.routes import router
 from app.helpers.responses import api_response
 
@@ -17,6 +18,9 @@ from app.helpers.responses import api_response
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.pool.open(wait=True)
+    with db.pool.connection() as conn:
+        db.create_tables(conn)  # does nothing if they already exist
+    embeddings.load_model()  # once: every upload and question uses it
     yield
     db.pool.close()
 
