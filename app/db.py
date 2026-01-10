@@ -149,11 +149,76 @@ def insert_document(
     return document
 
 
-def delete_document(conn: psycopg.Connection, document_id: str) -> bool:
-    """Delete a document; its chunks go with it (ON DELETE CASCADE). False if not found."""
+def get_document(conn: psycopg.Connection, document_id: str) -> dict | None:
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(f"SELECT {DOCUMENT_COLUMNS} FROM documents WHERE id = %s", (document_id,))
+        return cur.fetchone()
+
+
+def list_documents(conn: psycopg.Connection) -> list[dict]:
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(f"SELECT {DOCUMENT_COLUMNS} FROM documents ORDER BY created_at DESC")
+        return cur.fetchall()
+
+
+def delete_document(conn: psycopg.Connection, document_id: str) -> str | None:
+    """Delete a document; its chunks go with it (ON DELETE CASCADE).
+
+    Returns the deleted file's hash (its upload is named after it), or None if not found.
+    """
     with conn.cursor() as cur:
-        cur.execute("DELETE FROM documents WHERE id = %s", (document_id,))
-        return cur.rowcount > 0
+        cur.execute("DELETE FROM documents WHERE id = %s RETURNING sha256", (document_id,))
+        row = cur.fetchone()
+    return row[0] if row else None
+
+
+# --- Search -------------------------------------------------------------------
+
+CHUNK_COLUMNS = "id, chunk_index, page_number, section, content"
+
+
+def vector_search(
+    conn: psycopg.Connection, document_id: str, query_vector: list[float], limit: int
+) -> list[dict]:
+    """The chunks closest in meaning to the question, closest first.
+
+    <=> is pgvector's cosine distance: 0 means the same direction.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            f"""
+            SELECT {CHUNK_COLUMNS}, 1 - (embedding <=> %s::vector) AS similarity
+            FROM chunks
+            WHERE document_id = %s
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+            """,
+            (to_vector_literal(query_vector), document_id, to_vector_literal(query_vector), limit),
+        )
+        return cur.fetchall()
+
+
+def keyword_search(conn: psycopg.Connection, document_id: str, question: str, limit: int) -> list[dict]:
+    """The chunks sharing the most words with the question, best first.
+
+    plainto_tsquery turns the question into stemmed words joined with AND
+    ('queri' & 'rewrit'); replacing & with | turns it into OR, so a chunk
+    needs any of the words, and ts_rank_cd ranks chunks with more of them,
+    close together, higher.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            f"""
+            SELECT {CHUNK_COLUMNS}, ts_rank_cd(search, query) AS rank
+            FROM chunks,
+                 to_tsquery('english', replace(plainto_tsquery('english', %s)::text, ' & ', ' | ')) AS query
+            WHERE document_id = %s AND search @@ query
+            ORDER BY rank DESC
+            LIMIT %s
+            """,
+            (question, document_id, limit),
+        )
+        return cur.fetchall()
 
 
 def to_vector_literal(vector: list[float]) -> str:
