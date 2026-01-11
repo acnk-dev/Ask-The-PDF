@@ -16,6 +16,9 @@ from app.embeddings import embeddings
 from app.api.routes import router
 from app.helpers.responses import api_response
 
+from fastapi.middleware.cors import CORSMiddleware
+from app.config import settings
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -28,6 +31,14 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AskThePDF", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 app.include_router(router)
 
 

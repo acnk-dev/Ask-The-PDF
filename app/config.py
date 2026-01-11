@@ -15,5 +15,6 @@ class Settings(BaseSettings):
 
     upload_dir: str = "data/uploads"
     max_upload_mb: int = 50
+    cors_origins: list[str] = ["http://localhost:5173"]
 
 settings = Settings()
