@@ -7,8 +7,7 @@ import { getErrorMessage } from "../utils/apiErrors";
 // fetchData() can be called again to reload, e.g. after an upload.
 export const useFetch = (url) => {
     const [data, setData] = useState(null);
-    // Starts true: before the first request, "no data yet" must not look like "no documents".
-    const [loading, setLoading] = useState(true);
+    const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
 
     const fetchData = useCallback(async (signal) => {
@@ -22,10 +21,7 @@ export const useFetch = (url) => {
                 setError(getErrorMessage(e));
             }
         } finally {
-            // A cancelled request says nothing: the one that replaced it is still running.
-            if (!signal?.aborted) {
-                setLoading(false);
-            }
+            setLoading(false);
         }
     }, [url]);
 
