@@ -103,3 +103,9 @@
         }
     }
 }
+
+/* Thin scrollbars in the theme's colours, instead of the browser's grey ones with arrows. */
+* {
+    scrollbar-width: thin; /* Firefox, and Chrome/Edge 121+ */
+    scrollbar-color: var(--dash) transparent;
+}

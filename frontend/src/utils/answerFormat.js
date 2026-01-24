@@ -31,3 +31,14 @@ export const splitAnswer = (answer) => {
     }
     return pieces;
 };
+
+// The source numbers an answer cites, e.g. "...RAG [2][1]" -> [2, 1].
+export const citedNumbers = (answer) => {
+    const numbers = [];
+    for (const piece of splitAnswer(answer)) {
+        if (piece.type === "cite" && !numbers.includes(piece.value)) {
+            numbers.push(piece.value);
+        }
+    }
+    return numbers;
+};

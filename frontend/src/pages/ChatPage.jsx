@@ -64,6 +64,16 @@ const Conversation = ({ documentId }) => {
         setActiveSource(sourceNumber);
     };
 
+    // Clicking a card in the panel: open it, or close it if it's already open.
+    const toggleSource = (sourceNumber) => {
+        setActiveSource(activeSource === sourceNumber ? null : sourceNumber);
+    };
+
+    const selectMessage = (messageIndex) => {
+        setActiveMessage(messageIndex);
+        setActiveSource(null);
+    };
+
     const deleteDocument = async () => {
         if (!window.confirm(`Delete ${document.filename}? Its chunks and the saved file are removed too.`)) {
             return;
@@ -91,7 +101,6 @@ const Conversation = ({ documentId }) => {
     }
 
     const shownMessage = messages[activeMessage];
-    const shownSources = shownMessage?.sources ?? [];
 
     return (
         <>
@@ -118,7 +127,7 @@ const Conversation = ({ documentId }) => {
 
             <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
                 <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 px-8 pb-6 pt-7">
-                    <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto">
+                    <div className="-m-1 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-1">
                         {messages.length === 0 && (
                             <div className="m-auto max-w-sm text-center text-sm text-muted">
                                 Ask anything about <span className="font-medium text-ink">{document.filename}</span>.
@@ -130,6 +139,8 @@ const Conversation = ({ documentId }) => {
                             <AnswerCard
                                 key={index}
                                 message={message}
+                                selected={index === activeMessage}
+                                onSelect={() => selectMessage(index)}
                                 onCite={(number) => showSource(index, number)}
                             />
                         ))}
@@ -138,7 +149,7 @@ const Conversation = ({ documentId }) => {
                     <QuestionInput onAsk={askQuestion} disabled={askRequest.loading} />
                 </section>
 
-                <SourcesPanel sources={shownSources} activeSource={activeSource} />
+                <SourcesPanel message={shownMessage} activeSource={activeSource} onSourceClick={toggleSource} />
             </div>
         </>
     );
