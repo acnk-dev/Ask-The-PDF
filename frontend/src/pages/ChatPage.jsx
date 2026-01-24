@@ -3,8 +3,11 @@ import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom
 import AnswerCard from "../components/chat/AnswerCard";
 import QuestionInput from "../components/chat/QuestionInput";
 import SourcesPanel from "../components/chat/SourcesPanel";
+import ConfirmDialog from "../components/common/ConfirmDialog";
 import { Trash2 } from "lucide-react";
+import { useChatHistory } from "../hooks/useChatHistory";
 import { useRequest } from "../hooks/useRequest";
+import { deleteMessages } from "../utils/chatStorage";
 import { documentMeta, formatDate } from "../utils/format";
 
 // key={documentId}: React treats each document's chat as a new component,
@@ -21,9 +24,11 @@ const Conversation = ({ documentId }) => {
     const deleteRequest = useRequest();
 
     // Each message: { question, pending, answer, sources, seconds, error }
-    const [messages, setMessages] = useState([]);
-    const [activeMessage, setActiveMessage] = useState(null); // whose sources the panel shows
+    const { messages, setMessages, clearMessages } = useChatHistory(documentId);
+    // Whose sources the panel shows: the last saved answer, if there is one.
+    const [activeMessage, setActiveMessage] = useState(messages.length > 0 ? messages.length - 1 : null);
     const [activeSource, setActiveSource] = useState(null); // the citation that was clicked
+    const [confirming, setConfirming] = useState(null); // which dialog is open: "delete", "clear" or null
     const bottomRef = useRef(null);
 
     const document = documents.find((item) => item.id === documentId);
@@ -74,12 +79,17 @@ const Conversation = ({ documentId }) => {
         setActiveSource(null);
     };
 
+    const clearChat = () => {
+        clearMessages();
+        setActiveMessage(null);
+        setActiveSource(null);
+        setConfirming(null);
+    };
+
     const deleteDocument = async () => {
-        if (!window.confirm(`Delete ${document.filename}? Its chunks and the saved file are removed too.`)) {
-            return;
-        }
         const { body } = await deleteRequest.sendRequest({ url: `/documents/${documentId}`, method: "delete" });
         if (body) {
+            deleteMessages(documentId);
             await refreshDocuments();
             navigate("/");
         }
@@ -112,11 +122,19 @@ const Conversation = ({ documentId }) => {
                     </span>
                 </div>
                 <div className="flex items-center gap-2">
-                    {deleteRequest.error && <span className="text-xs text-danger">{deleteRequest.error}</span>}
+                    {messages.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => setConfirming("clear")}
+                            disabled={askRequest.loading}
+                            className="press h-9 rounded-full px-3 text-xs text-muted hover:bg-chip disabled:opacity-50"
+                        >
+                            Clear chat
+                        </button>
+                    )}
                     <button
                         type="button"
-                        onClick={deleteDocument}
-                        disabled={deleteRequest.loading}
+                        onClick={() => setConfirming("delete")}
                         aria-label="Delete document"
                         className="press flex h-9 w-9 items-center justify-center rounded-full text-muted hover:bg-chip hover:text-danger"
                     >
@@ -151,6 +169,26 @@ const Conversation = ({ documentId }) => {
 
                 <SourcesPanel message={shownMessage} activeSource={activeSource} onSourceClick={toggleSource} />
             </div>
+
+            <ConfirmDialog
+                open={confirming === "delete"}
+                title="Delete this document?"
+                message={`${document.filename} and its ${document.chunk_count} chunks will be removed, along with this chat. This can't be undone.`}
+                confirmLabel="Delete"
+                danger
+                loading={deleteRequest.loading}
+                error={deleteRequest.error}
+                onConfirm={deleteDocument}
+                onCancel={() => setConfirming(null)}
+            />
+            <ConfirmDialog
+                open={confirming === "clear"}
+                title="Clear this chat?"
+                message="All questions and answers for this document are removed from this browser. The document itself stays."
+                confirmLabel="Clear chat"
+                onConfirm={clearChat}
+                onCancel={() => setConfirming(null)}
+            />
         </>
     );
 };
