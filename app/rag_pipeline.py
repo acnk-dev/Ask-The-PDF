@@ -18,7 +18,7 @@ from app.config import settings
 from app.embeddings import embeddings
 from app.pdf.reader import read_pdf
 from app.rag.answer import generate_answer
-from app.rag.search import hybrid_search
+from app.rag.search import search_chunks
 
 EXCERPT_CHARS = 300  # how much of each source chunk to return with an answer
 
@@ -94,7 +94,7 @@ def ask_question(conn: psycopg.Connection, document_id: str, question: str) -> d
     seconds = {}
 
     started = time.perf_counter()
-    results = hybrid_search(conn, document_id, question)
+    results = search_chunks(conn, document_id, question, settings.search_mode)
     seconds["search"] = seconds_since(started)
 
     started = time.perf_counter()

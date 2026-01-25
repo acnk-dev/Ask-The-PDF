@@ -1,12 +1,18 @@
-"""Hybrid search: find the chunks that best answer a question.
+"""Search: find the chunks that best answer a question.
 
 Two searches, each good where the other is weak:
     vector search   matches meaning ("make retrieval more accurate")
     keyword search  matches exact words ("HyDE", "GPIO45")
 
-Their result lists are merged with Reciprocal Rank Fusion: each chunk scores
-1 / (60 + its rank) in every list it appears in. A chunk ranked high in both
-lists wins; one found by only one search can still make the top results.
+The mode picks which ones run:
+    "vector"   vector search only (plain RAG)
+    "keyword"  keyword search only
+    "hybrid"   both, merged with Reciprocal Rank Fusion
+
+RRF: each chunk scores 1 / (60 + its rank) in every list it appears in. A chunk
+ranked high in both lists wins; one found by only one search can still make the
+top results. With one list, RRF keeps that list's order, so every mode goes
+through the same code.
 """
 
 from dataclasses import dataclass
@@ -21,6 +27,8 @@ TOP_K = 5  # how many chunks go to the LLM
 # RRF's constant: a bigger number flattens the gap between rank 1 and rank 10.
 # 60 is the value from the paper that introduced RRF, and the usual default.
 RRF_K = 60
+
+SEARCH_MODES = ("vector", "keyword", "hybrid")
 
 
 @dataclass
@@ -37,12 +45,26 @@ class SearchResult:
     score: float = 0.0  # the fused RRF score
 
 
-def hybrid_search(conn: psycopg.Connection, document_id: str, question: str) -> list[SearchResult]:
-    """The TOP_K chunks of a document that best match the question, best first."""
-    query_vector = embeddings.embed_query(question)
-    vector_rows = db.vector_search(conn, document_id, query_vector, CANDIDATES)
-    keyword_rows = db.keyword_search(conn, document_id, question, CANDIDATES)
-    return reciprocal_rank_fusion(vector_rows, keyword_rows)[:TOP_K]
+def search_chunks(
+    conn: psycopg.Connection, document_id: str, question: str, mode: str, top_k: int = TOP_K
+) -> list[SearchResult]:
+    """The top_k chunks of a document that best match the question, best first.
+
+    The app always uses TOP_K (what the LLM gets); the evaluation script asks for
+    more, to see whether a missed chunk was at least among the candidates.
+    """
+    if mode not in SEARCH_MODES:
+        raise ValueError(f"Unknown search mode {mode!r}, expected one of {SEARCH_MODES}")
+
+    vector_rows = []
+    keyword_rows = []
+    if mode in ("vector", "hybrid"):
+        query_vector = embeddings.embed_query(question)
+        vector_rows = db.vector_search(conn, document_id, query_vector, CANDIDATES)
+    if mode in ("keyword", "hybrid"):
+        keyword_rows = db.keyword_search(conn, document_id, question, CANDIDATES)
+
+    return reciprocal_rank_fusion(vector_rows, keyword_rows)[:top_k]
 
 
 def reciprocal_rank_fusion(vector_rows: list[dict], keyword_rows: list[dict]) -> list[SearchResult]:

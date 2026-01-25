@@ -1,11 +1,13 @@
-"""Test script: show what hybrid search finds for a question, without the LLM.
+"""Test script: show what search finds for a question, without the LLM.
 
 Not part of the app. Usage, from the project root:
 
     python -m scripts.run_search "What is HyDE?"
+    python -m scripts.run_search "What is HyDE?" --mode vector
     python -m scripts.run_search "What is HyDE?" --document <document id>
 
 Without --document, it searches the most recently stored document.
+Without --mode, it uses SEARCH_MODE from .env (default "hybrid").
 """
 
 import argparse
@@ -15,21 +17,22 @@ import psycopg
 from app import db
 from app.config import settings
 from app.embeddings import embeddings
-from app.rag.search import CANDIDATES, hybrid_search
+from app.rag.search import CANDIDATES, SEARCH_MODES, search_chunks
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Show hybrid search results for a question.")
+    parser = argparse.ArgumentParser(description="Show search results for a question.")
     parser.add_argument("question")
     parser.add_argument("--document", help="document id (default: the most recent one)")
+    parser.add_argument("--mode", choices=SEARCH_MODES, default=settings.search_mode)
     args = parser.parse_args()
 
     embeddings.load_model()
     with psycopg.connect(settings.database_url) as conn:
         document = pick_document(conn, args.document)
-        results = hybrid_search(conn, document["id"], args.question)
+        results = search_chunks(conn, document["id"], args.question, args.mode)
 
-    print(f"{document['filename']}: top {len(results)} for {args.question!r}")
+    print(f"{document['filename']}: top {len(results)} for {args.question!r} ({args.mode} search)")
     print(f"(ranks are out of {CANDIDATES} per search; - means not found by that search)\n")
     print(f"{'#':>2}  {'score':>6}  {'vector':>6}  {'keyword':>7}  {'page':>4}  section / text")
     for number, result in enumerate(results, start=1):
