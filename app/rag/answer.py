@@ -1,10 +1,8 @@
 """Generating the answer: the prompt, and the call to Groq."""
-
-import re
-
 from groq import APIError, Groq
 
 from app.config import settings
+from app.rag.citations import clean_citations
 from app.rag.search import SearchResult
 
 # One fixed reply when the excerpts don't answer the question, so code (and
@@ -16,11 +14,9 @@ SYSTEM_PROMPT = f"""You answer questions about a document, using only the number
 Rules:
 - Use only the excerpts. Do not add outside knowledge.
 - After each claim, cite the excerpt it came from with square brackets only, like [1] or [2][3]. No other citation format.
+- Cite only the excerpt numbers you were given. Numbers inside the excerpt text, like (15) or Article 17, are the document's own numbering: never put them in square brackets.
 - If the excerpts do not contain the answer, reply exactly: {NOT_FOUND}
 - Be concise."""
-
-# gpt-oss sometimes cites in its own built-in style, 【2†L1-L4】 or 【2】; turn that into [2].
-NATIVE_CITATION = re.compile(r"【(\d+)(?:†[^】]*)?】")
 
 # Low temperature: answers should stick to the excerpts, not be creative.
 TEMPERATURE = 0.2
@@ -55,12 +51,14 @@ def generate_answer(question: str, results: list[SearchResult]) -> str:
     content = response.choices[0].message.content
     if not content or not content.strip():
         raise EmptyAnswerError("The LLM returned an empty answer")
-    answer = content.strip()
-    return NATIVE_CITATION.sub(r"[\1]", answer)
+    # Fixes 【2】-style citations and drops ones that aren't excerpts, like [15].
+    return clean_citations(content.strip(), len(results))
 
 
 def build_prompt(question: str, results: list[SearchResult]) -> str:
     """The question, after the excerpts numbered [1], [2]... with their page and section.
+
+    Excerpts (cite them as [1] to [5]):
 
     [1] (page 9, D. Embedding)
     In RAG, retrieval is achieved by calculating the similarity...
@@ -72,4 +70,5 @@ def build_prompt(question: str, results: list[SearchResult]) -> str:
             label += f", {result.section}"
         excerpts.append(f"[{number}] ({label})\n{result.content}")
 
-    return "Excerpts:\n\n" + "\n\n".join(excerpts) + f"\n\nQuestion: {question}"
+    header = f"Excerpts (cite them as [1] to [{len(results)}]):"
+    return header + "\n\n" + "\n\n".join(excerpts) + f"\n\nQuestion: {question}"
