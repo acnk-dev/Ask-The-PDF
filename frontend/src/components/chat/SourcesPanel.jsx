@@ -14,7 +14,7 @@ const SourcesPanel = ({ message, activeSource, onSourceClick }) => {
             <div className="flex flex-col gap-1 px-1 pb-1">
                 <div className="flex items-baseline justify-between">
                     <h2 className="text-[13px] font-semibold">Sources</h2>
-                    <span className="font-mono text-[11px] text-faint">V vector · K keyword rank</span>
+                    <span className="font-mono text-[11px] text-faint">V vector · K keyword · R rank</span>
                 </div>
                 {message && <p className="line-clamp-2 text-xs text-muted">For: {message.question}</p>}
             </div>

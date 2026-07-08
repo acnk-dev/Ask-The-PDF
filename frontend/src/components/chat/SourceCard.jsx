@@ -1,5 +1,6 @@
 // One excerpt the answer was built from. V and K are its rank in the vector
-// and keyword searches ("–" when that search didn't find it).
+// and keyword searches ("–" when that search didn't find it); R is the
+// reranker's score from 0 to 1 (hidden when reranking is off).
 // cited: the answer refers to it; uncited excerpts were retrieved but not used.
 // Clicking it opens it (full excerpt, highlighted); clicking again closes it.
 const SourceCard = ({ source, active, cited, onClick }) => {
@@ -22,6 +23,7 @@ const SourceCard = ({ source, active, cited, onClick }) => {
                 <span className="flex-1" />
                 <span className="text-faint">
                     V{source.vector_rank ?? "–"} · K{source.keyword_rank ?? "–"}
+                    {source.rerank_score != null && ` · R${source.rerank_score.toFixed(2)}`}
                 </span>
             </div>
             {source.section && (

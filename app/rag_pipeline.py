@@ -1,7 +1,7 @@
 """The app's two jobs, step by step: storing a PDF, and answering a question about it.
 
     ingest_pdf:    hash -> already stored? -> save file -> parse -> chunk -> embed -> store
-    ask_question:  document exists? -> hybrid search -> generate answer -> sources
+    ask_question:  document exists? -> search (+ rerank) -> generate answer -> sources
 """
 
 import hashlib
@@ -94,7 +94,7 @@ def ask_question(conn: psycopg.Connection, document_id: str, question: str) -> d
     seconds = {}
 
     started = time.perf_counter()
-    results = search_chunks(conn, document_id, question, settings.search_mode)
+    results = search_chunks(conn, document_id, question, settings.search_mode, settings.rerank)
     seconds["search"] = seconds_since(started)
 
     started = time.perf_counter()
@@ -112,6 +112,7 @@ def ask_question(conn: psycopg.Connection, document_id: str, question: str) -> d
                 "excerpt": result.content[:EXCERPT_CHARS],
                 "vector_rank": result.vector_rank,
                 "keyword_rank": result.keyword_rank,
+                "rerank_score": result.rerank_score,
             }
         )
     return {"answer": answer, "sources": sources, "seconds": seconds}

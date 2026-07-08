@@ -18,7 +18,7 @@ from app.helpers.responses import api_response
 
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
-
+from app.rag import reranker
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -26,6 +26,8 @@ async def lifespan(app: FastAPI):
     with db.pool.connection() as conn:
         db.create_tables(conn)  # does nothing if they already exist
     embeddings.load_model()  # once: every upload and question uses it
+    if settings.rerank:
+        reranker.load_model()  # once too; skipped when RERANK=false
     yield
     db.pool.close()
 

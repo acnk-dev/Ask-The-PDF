@@ -13,6 +13,9 @@ RRF: each chunk scores 1 / (60 + its rank) in every list it appears in. A chunk
 ranked high in both lists wins; one found by only one search can still make the
 top results. With one list, RRF keeps that list's order, so every mode goes
 through the same code.
+
+Reranking (optional, on top of any mode): the top CANDIDATES after merging are
+scored by a cross-encoder (see reranker.py) and sorted by that score instead.
 """
 
 from dataclasses import dataclass
@@ -21,8 +24,9 @@ import psycopg
 
 from app import db
 from app.embeddings import embeddings
+from app.rag import reranker
 
-CANDIDATES = 20  # how many results each search contributes before merging
+CANDIDATES = 20  # how many results each search contributes, and how many get reranked
 TOP_K = 5  # how many chunks go to the LLM
 # RRF's constant: a bigger number flattens the gap between rank 1 and rank 10.
 # 60 is the value from the paper that introduced RRF, and the usual default.
@@ -43,10 +47,11 @@ class SearchResult:
     vector_rank: int | None = None  # 1 = closest in meaning; None = not in the vector results
     keyword_rank: int | None = None  # 1 = best keyword match; None = no shared words
     score: float = 0.0  # the fused RRF score
+    rerank_score: float | None = None  # 0 to 1 from the reranker; None = not reranked
 
 
 def search_chunks(
-    conn: psycopg.Connection, document_id: str, question: str, mode: str, top_k: int = TOP_K
+    conn: psycopg.Connection, document_id: str, question: str, mode: str, rerank: bool, top_k: int = TOP_K
 ) -> list[SearchResult]:
     """The top_k chunks of a document that best match the question, best first.
 
@@ -64,7 +69,23 @@ def search_chunks(
     if mode in ("keyword", "hybrid"):
         keyword_rows = db.keyword_search(conn, document_id, question, CANDIDATES)
 
-    return reciprocal_rank_fusion(vector_rows, keyword_rows)[:top_k]
+    candidates = reciprocal_rank_fusion(vector_rows, keyword_rows)[:CANDIDATES]
+    if rerank:
+        candidates = rerank_results(question, candidates)
+    return candidates[:top_k]
+
+
+def rerank_results(question: str, results: list[SearchResult]) -> list[SearchResult]:
+    """The same results, sorted by the reranker's score, best first."""
+    chunk_texts = []
+    for result in results:
+        chunk_texts.append(result.content)
+
+    scores = reranker.score_chunks(question, chunk_texts)
+    for result, score in zip(results, scores):
+        result.rerank_score = score
+
+    return sorted(results, key=lambda result: result.rerank_score, reverse=True)
 
 
 def reciprocal_rank_fusion(vector_rows: list[dict], keyword_rows: list[dict]) -> list[SearchResult]:
